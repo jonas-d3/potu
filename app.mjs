@@ -9,7 +9,7 @@ import {
   createPuzzle,
   isComplete,
 } from "./puzzle.mjs";
-import { hintChanges, nextHint } from "./hints.mjs";
+import { explainHint, hintChanges, nextHint } from "./hints.mjs";
 import { icon } from "./icons.mjs";
 
 const $ = (selector) => document.querySelector(selector);
@@ -29,6 +29,8 @@ let game,
   activeSince = null,
   selection = -1,
   hint = null,
+  explanation = null,
+  explanationIndex = -1,
   errors = [];
 let feedback = "",
   feedbackTimeout;
@@ -93,6 +95,7 @@ function persist() {
     activeSince = performance.now();
   }
   write("game." + game.key, game);
+  write("activeGame", game.won ? null : game.key);
 }
 function stopClock() {
   persist();
@@ -188,6 +191,7 @@ function showHome(focus = false) {
   if (dialog.open) dialog.close();
   view = "home";
   game = puzzle = null;
+  write("activeGame", null);
   clearFeedback();
   const saved = read("game." + day),
     level = dayLevels[weekDay(day)];
@@ -240,6 +244,27 @@ function startGame(key, level) {
   renderGame();
   main.focus({ preventScroll: true });
 }
+function restoreGame() {
+  const key = read("activeGame");
+  const saved = typeof key === "string" ? read("game." + key) : null;
+  const version = saved?.puzzleVersion ?? 1;
+  const size = version === 1 || saved?.level < 2 ? 4 : 5;
+  const validKey = typeof key === "string" && (
+    key.startsWith("fri-") ||
+    (/^\d{4}-\d{2}-\d{2}$/.test(key) && Number.isFinite(dateOf(key).getTime()))
+  );
+  // An old, missing or broken save must not prevent the home screen from loading.
+  const valid = validKey && saved?.key === key && saved.won === false &&
+    Number.isInteger(saved.level) && saved.level >= 0 && saved.level < LEVELS.length &&
+    [1, 2, PUZZLE_VERSION].includes(version) &&
+    Number.isFinite(saved.ms) && saved.ms >= 0 && Array.isArray(saved.history) &&
+    Array.isArray(saved.board) && saved.board.length === size * size &&
+    saved.board.every((cell) => Array.isArray(cell) && cell.length === 2 &&
+      cell.every((value) => Number.isInteger(value) && value >= 0 && value <= size));
+  if (!valid) return showHome();
+  if (!key.startsWith("fri-")) day = key;
+  startGame(key, saved.level);
+}
 function renderGame() {
   main.className = "game";
   main.tabIndex = -1;
@@ -281,7 +306,15 @@ function renderGame() {
     '</div></div><div class="game-footer">' +
     (game.won
       ? '<button class="raised review-home" data-action="home">Til forsiden</button>'
-      : '<section class="controls" aria-label="Spilhandlinger"><button class="feedback" data-action="dismiss"></button><div class="actions">' +
+      : '<section class="controls" aria-label="Spilhandlinger"><button class="feedback" data-action="dismiss"></button>' +
+        '<div class="explanation-offer feedback" hidden><button data-action="explain">Forklar hvorfor</button>' +
+        '<button data-action="close-explanation" aria-label="Afvis forklaring">' + icon("close") + '</button></div>' +
+        '<section class="hint-explanation" aria-label="Forklaring på hint" hidden>' +
+        '<button class="explanation-close" data-action="close-explanation" aria-label="Luk forklaring">' + icon("close") + '</button>' +
+        '<p class="explanation-text"></p><div class="explanation-navigation">' +
+        '<button class="raised" data-action="explain-back">Tilbage</button>' +
+        '<span class="explanation-count"></span>' +
+        '<button class="raised" data-action="explain-next">Næste</button></div></section><div class="actions">' +
         action("undo", "undo", "Fortryd", "Fortryd seneste træk (Ctrl+Z)") +
         action("check", "check", "Tjek", "Tjek brættet for fejl") +
         action("hint", "hint", "Hint", "Få et hint") +
@@ -319,9 +352,11 @@ function renderGame() {
 function refreshBoard() {
   if (view !== "game") return;
   const { size } = puzzle;
+  const frame = explanation?.steps[explanationIndex];
+  const board = frame && !frame.reveal ? explanation.board : game.board;
   const chosen = game.board[selection];
   document.querySelectorAll("[data-cell]").forEach((button, i) => {
-    const [n, c] = game.board[i],
+    const [n, c] = board[i],
       [gn, gc] = puzzle.givens[i];
     const related =
       preferences.related &&
@@ -333,12 +368,17 @@ function refreshBoard() {
     button.className = [
       "tile",
       "c" + c,
-      i === selection ? "selected" : "",
-      related ? "related" : "",
+      !frame && i === selection ? "selected" : "",
+      !frame && related ? "related" : "",
       errors.includes(i) ? "error" : "",
-      hint?.cell === i ? "hinted" : "",
+      (frame ? explanation.target : hint?.cell) === i ? "hinted" : "",
+      frame && frame.evidence.includes(i) ? "explanation-evidence" : "",
+      frame && frame.ruledOut.includes(i) ? "explanation-ruled-out" : "",
+      frame && i !== explanation.target && !frame.evidence.includes(i)
+        && !frame.ruledOut.includes(i) ? "explanation-dimmed" : "",
     ].join(" ");
-    button.setAttribute("aria-selected", i === selection);
+    button.setAttribute("aria-selected", !frame && i === selection);
+    button.setAttribute("aria-disabled", !!frame);
     button.tabIndex = i === (selection < 0 ? 0 : selection) ? 0 : -1;
     button.setAttribute(
       "aria-label",
@@ -349,7 +389,10 @@ function refreshBoard() {
         ", " +
         (COLORS[c] || "ukendt farve") +
         (gc ? " låst" : "") +
-        (errors.includes(i) ? ", fejl" : ""),
+        (errors.includes(i) ? ", fejl" : "") +
+        (frame && i === explanation.target ? ", hintets felt" : "") +
+        (frame?.evidence.includes(i) ? ", spor i forklaringen" : "") +
+        (frame?.ruledOut.includes(i) ? ", udelukket i dette trin" : ""),
     );
     button.innerHTML =
       '<span class="given ' +
@@ -369,7 +412,7 @@ function refreshBoard() {
       game.board.filter((cell) => cell[k] === v).length === size;
     button.classList.toggle("all-placed", allPlaced);
     button.ariaDescription = allPlaced ? `Alle ${size} er placeret.` : null;
-    button.disabled = !chosen || !!puzzle.givens[selection][k];
+    button.disabled = !!frame || !chosen || !!puzzle.givens[selection][k];
     button.setAttribute("aria-pressed", chosen?.[k] === v);
     if (k === 1)
       button.firstElementChild.textContent = preferences.symbols
@@ -384,6 +427,26 @@ function refreshBoard() {
       ? (hint.error ? "Ryd de forkerte værdier" : "Vis løsningen på hintet")
       : "Få et hint";
     $(".feedback").textContent = feedback;
+    $(".explanation-offer").hidden = !explanation || !!frame;
+    $(".hint-explanation").hidden = !frame;
+    $(".controls").classList.toggle("explaining", !!frame);
+    $(".actions").inert = !!frame;
+    $(".pad").inert = !!frame;
+    if (frame) {
+      $(".explanation-text").textContent = frame.text;
+      $(".explanation-count").textContent = `${explanationIndex + 1} af ${explanation.steps.length}`;
+      $('[data-action="explain-back"]').disabled = explanationIndex === 0;
+      $('[data-action="explain-next"]').textContent = frame.reveal ? "Forstået" : "Næste";
+    }
+  }
+  document.querySelectorAll(".explanation-line").forEach((line) => line.remove());
+  for (const { axis, index } of frame?.lines ?? []) {
+    const outline = document.createElement("div");
+    outline.className = "explanation-line";
+    outline.dataset.axis = axis;
+    outline.style.setProperty("--line", index);
+    outline.setAttribute("aria-hidden", "true");
+    $(".board").append(outline);
   }
   updateHeader();
 }
@@ -391,6 +454,8 @@ function clearFeedback() {
   clearTimeout(feedbackTimeout);
   feedback = "";
   hint = null;
+  explanation = null;
+  explanationIndex = -1;
   errors = [];
 }
 function say(message, transient = true) {
@@ -405,13 +470,14 @@ function say(message, transient = true) {
   refreshBoard();
 }
 function select(i, focus = false) {
+  if (explanationIndex >= 0) return;
   if (i !== selection && !hint) clearFeedback();
   selection = i;
   refreshBoard();
   if (focus) document.querySelector('[data-cell="' + i + '"]').focus();
 }
 function setValue(k, v) {
-  if (game.won || selection < 0 || puzzle.givens[selection][k]) return;
+  if (explanationIndex >= 0 || game.won || selection < 0 || puzzle.givens[selection][k]) return;
   const cell = game.board[selection];
   game.history.push({ i: selection, previous: [...cell] });
   cell[k] = cell[k] === v ? 0 : v;
@@ -435,7 +501,7 @@ function afterMove() {
   }
 }
 function erase() {
-  if (selection < 0 || game.won) return;
+  if (explanationIndex >= 0 || selection < 0 || game.won) return;
   const given = puzzle.givens[selection],
     cell = game.board[selection];
   if (cell.every((v, k) => v === given[k])) return;
@@ -444,6 +510,7 @@ function erase() {
   afterMove();
 }
 function undo() {
+  const wasExplaining = explanationIndex >= 0;
   const last = game.history.pop();
   if (!last) return;
   const changes = last.changes ?? [last];
@@ -452,6 +519,7 @@ function undo() {
   clearFeedback();
   persist();
   refreshBoard();
+  if (wasExplaining) $('[data-action="hint"]').focus();
 }
 function check() {
   clearFeedback();
@@ -466,6 +534,7 @@ function check() {
 }
 function giveHint() {
   if (hint) {
+    const walkthrough = explainHint(game.board, hint);
     const changes = hintChanges(game.board, hint, puzzle.solution);
     game.history.push({
       changes: changes.map(({ i, previous }) => ({ i, previous })),
@@ -473,6 +542,11 @@ function giveHint() {
     for (const { i, next } of changes) game.board[i] = next;
     selection = changes[0].i;
     afterMove();
+    if (walkthrough && !game.won) {
+      explanation = walkthrough;
+      $("#announcer").textContent = `${walkthrough.title}. Vælg Forklar hvorfor for at se begrundelsen.`;
+      refreshBoard();
+    }
     return;
   }
   clearFeedback();
@@ -502,6 +576,29 @@ function giveHint() {
   game.hints++;
   persist();
   say(hint.message, false);
+}
+
+function showExplanation(index) {
+  if (!explanation) return;
+  if (index >= explanation.steps.length) return closeExplanation();
+  explanationIndex = Math.max(0, index);
+  refreshBoard();
+  const frame = explanation.steps[explanationIndex];
+  const coordinates = (cells) => cells.map((i) => coordinate(i, puzzle.size)).join(", ");
+  $("#announcer").textContent = [
+    explanation.title + ".", `${explanationIndex + 1} af ${explanation.steps.length}.`, frame.text,
+    ...frame.lines.map(({ axis, index }) => axis === "row"
+      ? `Markeret: række ${index + 1}.` : `Markeret: kolonne ${"ABCDE"[index]}.`),
+    frame.evidence.length ? `Se ${coordinates(frame.evidence)}.` : "",
+    frame.ruledOut.length ? `Udelukker ${coordinates(frame.ruledOut)}.` : "",
+  ].join(" ");
+  if (explanationIndex === 0) $('[data-action="explain-next"]').focus();
+}
+function closeExplanation() {
+  clearFeedback();
+  refreshBoard();
+  $("#announcer").textContent = "Forklaringen er lukket.";
+  $('[data-action="hint"]')?.focus();
 }
 
 function raised(action, label) {
@@ -820,6 +917,18 @@ document.addEventListener("click", (event) => {
     case "hint":
       giveHint();
       break;
+    case "explain":
+      showExplanation(0);
+      break;
+    case "explain-back":
+      showExplanation(explanationIndex - 1);
+      break;
+    case "explain-next":
+      showExplanation(explanationIndex + 1);
+      break;
+    case "close-explanation":
+      closeExplanation();
+      break;
     case "dismiss":
       clearFeedback();
       refreshBoard();
@@ -855,6 +964,14 @@ document.addEventListener("keydown", (event) => {
   if (view !== "game" || dialog.open || event.altKey) return;
   const key = event.key.toLowerCase();
   const { size, values } = puzzle;
+  if (explanationIndex >= 0 && !event.ctrlKey && !event.metaKey) {
+    if (["escape", "arrowleft", "arrowright"].includes(key)) {
+      event.preventDefault();
+      if (key === "escape") closeExplanation();
+      else showExplanation(explanationIndex + (key === "arrowright" ? 1 : -1));
+    }
+    return;
+  }
   if (event.ctrlKey || event.metaKey) {
     if (key === "z" && !event.shiftKey && !game.won) {
       event.preventDefault();
@@ -936,4 +1053,4 @@ document.querySelectorAll("[data-icon]").forEach((el) => {
   el.innerHTML = icon(el.dataset.icon);
 });
 applyTheme();
-showHome();
+restoreGame();

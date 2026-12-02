@@ -56,7 +56,7 @@ function shuffle(items, random) {
 }
 
 // Each legal pair must fit the cell's givens, both lines, and the whole board.
-function candidates(board, usePairs = true) {
+export function candidates(board, usePairs = true) {
   const { peers, pairs } = layouts[board.length];
   return board.map(([n, c], i) => {
     if (n && c) return [[n, c]];
