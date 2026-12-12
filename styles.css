@@ -293,6 +293,14 @@ dialog {
   margin-block-start: 1.6rem;
   min-inline-size: 6rem;
 }
+.resume-games {
+  display: grid;
+  gap: 0.5rem;
+  margin-block-start: 1rem;
+}
+.resume-games button {
+  min-block-size: 2rem;
+}
 .new-board {
   border: 0;
   margin: 0;

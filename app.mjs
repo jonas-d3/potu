@@ -186,12 +186,38 @@ function weekStrip() {
     "</nav>"
   );
 }
+function resumeButtons() {
+  const keys = new Set(fallback.keys());
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(storagePrefix)) keys.add(key.slice(storagePrefix.length));
+    }
+  } catch {
+    /* Only the current session's saves are available. */
+  }
+  const buttons = [];
+  for (const name of [...keys].sort().reverse()) {
+    if (!name.startsWith("game.")) continue;
+    const key = name.slice("game.".length);
+    if (key === day || key.startsWith("fri-") || !unfinishedGame(key)) continue;
+    buttons.push(`<button class="link-button" data-resume-day="${key}">Fortsæt ${formatDate.format(dateOf(key))}</button>`);
+  }
+  const practice = unfinishedGame(read("practice")?.key);
+  if (practice) {
+    buttons.push(`<button class="link-button" data-action="resume-practice">Fortsæt frit spil · ${LEVELS[practice.level]}</button>`);
+  }
+  return buttons.length
+    ? `<nav class="resume-games" aria-label="Igangværende spil">${buttons.join("")}</nav>`
+    : "";
+}
 function showHome(focus = false) {
-  if (view === "game") stopClock();
+  if (view === "game") {
+    stopClock();
+    write("activeGame", null);
+  }
   if (dialog.open) dialog.close();
   view = "home";
   game = puzzle = null;
-  write("activeGame", null);
   clearFeedback();
   const saved = read("game." + day),
     level = dayLevels[weekDay(day)];
@@ -214,6 +240,7 @@ function showHome(focus = false) {
     '</p></div><button class="raised start" data-action="start">' +
     (saved?.won ? "Se løsning" : saved ? "Fortsæt" : "Start") +
     "</button>" +
+    resumeButtons() +
     weekStrip() +
     '<p class="first-time">Første gang? <button class="link-button" data-action="rules">Lær at spille her</button></p></section>';
   updateHeader();
@@ -244,8 +271,7 @@ function startGame(key, level) {
   renderGame();
   main.focus({ preventScroll: true });
 }
-function restoreGame() {
-  const key = read("activeGame");
+function unfinishedGame(key) {
   const saved = typeof key === "string" ? read("game." + key) : null;
   const version = saved?.puzzleVersion ?? 1;
   const size = version === 1 || saved?.level < 2 ? 4 : 5;
@@ -261,7 +287,11 @@ function restoreGame() {
     Array.isArray(saved.board) && saved.board.length === size * size &&
     saved.board.every((cell) => Array.isArray(cell) && cell.length === 2 &&
       cell.every((value) => Number.isInteger(value) && value >= 0 && value <= size));
-  if (!valid) return showHome();
+  return valid ? saved : null;
+}
+function resumeGame(key) {
+  const saved = unfinishedGame(key);
+  if (!saved) return showHome();
   if (!key.startsWith("fri-")) day = key;
   startGame(key, saved.level);
 }
@@ -815,7 +845,7 @@ function openModal(type) {
       title = "Frit spil";
       const p = read("practice");
       const resume =
-        p && !read("game." + p.key)?.won
+        unfinishedGame(p?.key)
           ? menuItem("resume-practice", "play", "Fortsæt dit frie spil")
           : "";
       body = (resume ? '<div class="menu-list">' + resume + "</div>" : "") + newBoardPicker();
@@ -863,6 +893,10 @@ document.addEventListener("click", (event) => {
     level,
     lesson,
   } = button.dataset;
+  if (button.dataset.resumeDay) {
+    resumeGame(button.dataset.resumeDay);
+    return;
+  }
   if (chosenDay) {
     day = chosenDay;
     showHome();
@@ -894,11 +928,9 @@ document.addEventListener("click", (event) => {
     case "start":
       startGame(day, dayLevels[weekDay(day)]);
       break;
-    case "resume-practice": {
-      const p = read("practice");
-      startGame(p.key, p.level);
+    case "resume-practice":
+      resumeGame(read("practice")?.key);
       break;
-    }
     case "today":
     case "week":
       day = dayKey(new Date());
@@ -1053,4 +1085,4 @@ document.querySelectorAll("[data-icon]").forEach((el) => {
   el.innerHTML = icon(el.dataset.icon);
 });
 applyTheme();
-restoreGame();
+resumeGame(read("activeGame"));
