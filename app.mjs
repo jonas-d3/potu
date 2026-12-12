@@ -303,7 +303,10 @@ function restoreVisit(today) {
   if (typeof last === "string") return resumeGame(last);
   if (last?.homeOn < today) return resumeGame(last.key);
   // Older saves recorded no return target when the player went home.
-  if (last == null && !read("game." + today)) return resumeGame(plusDays(today, -1));
+  if (last == null && !read("game." + today)) {
+    const yesterday = plusDays(today, -1);
+    return resumeGame(unfinishedGame(yesterday) ? yesterday : read("practice")?.key);
+  }
   showHome();
 }
 function renderGame() {

@@ -104,6 +104,7 @@ async (page) => {
   });
   const cases = [
     { name: "legacy version 1", key: legacy.key, saved: legacy, playing: true },
+    { name: "legacy free game left on home", key: legacy.key, raw: "null", practice: true, saved: legacy, playing: true },
     { name: "completed game", key: legacy.key, saved: { ...legacy, won: true }, playing: false },
     { name: "missing save", key: "fri-missing", playing: false },
     { name: "malformed JSON", raw: "{broken", playing: false },
@@ -111,6 +112,7 @@ async (page) => {
   ];
   for (const item of cases) {
     const storage = [{ name: "potu.v1.activeGame", value: item.raw ?? JSON.stringify(item.key) }];
+    if (item.practice) storage.push({ name: "potu.v1.practice", value: JSON.stringify({ key: item.key, level: item.saved.level }) });
     if (item.saved) storage.push({ name: `potu.v1.game.${item.key}`, value: JSON.stringify(item.saved) });
     const context = await page.context().browser().newContext({
       storageState: { cookies: [], origins: [{ origin, localStorage: storage }] },
