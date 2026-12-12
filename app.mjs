@@ -88,6 +88,9 @@ function elapsed() {
     (activeSince === null ? 0 : performance.now() - activeSince)
   );
 }
+function homeVisit() {
+  return { homeOn: dayKey(new Date()), key: game.won ? null : game.key };
+}
 function persist() {
   if (!game) return;
   if (activeSince !== null) {
@@ -95,7 +98,7 @@ function persist() {
     activeSince = performance.now();
   }
   write("game." + game.key, game);
-  write("activeGame", game.won ? null : game.key);
+  write("activeGame", game.won ? homeVisit() : game.key);
 }
 function stopClock() {
   persist();
@@ -213,7 +216,7 @@ function resumeButtons() {
 function showHome(focus = false) {
   if (view === "game") {
     stopClock();
-    write("activeGame", null);
+    write("activeGame", homeVisit());
   }
   if (dialog.open) dialog.close();
   view = "home";
@@ -294,6 +297,14 @@ function resumeGame(key) {
   if (!saved) return showHome();
   if (!key.startsWith("fri-")) day = key;
   startGame(key, saved.level);
+}
+function restoreVisit(today) {
+  const last = read("activeGame");
+  if (typeof last === "string") return resumeGame(last);
+  if (last?.homeOn < today) return resumeGame(last.key);
+  // Older saves recorded no return target when the player went home.
+  if (last == null && !read("game." + today)) return resumeGame(plusDays(today, -1));
+  showHome();
 }
 function renderGame() {
   main.className = "game";
@@ -1055,11 +1066,13 @@ main.addEventListener("focusin", (event) => {
 });
 dialog.addEventListener("close", startClock);
 let lastToday = dayKey(new Date());
-function checkDate() {
+function checkDate(returning = false) {
+  if (document.hidden) return;
   const today = dayKey(new Date());
   if (lastToday !== today && view === "home") {
     day = today;
-    showHome();
+    if (returning) restoreVisit(today);
+    else showHome();
   }
   lastToday = today;
 }
@@ -1067,12 +1080,15 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden && view === "game" && !game.won && !dialog.open)
     openModal("pause");
   else if (!document.hidden) {
-    checkDate();
+    checkDate(true);
     startClock();
   }
 });
 window.addEventListener("pagehide", stopClock);
-window.addEventListener("pageshow", startClock);
+window.addEventListener("pageshow", () => {
+  checkDate(true);
+  startClock();
+});
 systemDark.addEventListener("change", applyTheme);
 setInterval(() => {
   checkDate();
@@ -1085,4 +1101,4 @@ document.querySelectorAll("[data-icon]").forEach((el) => {
   el.innerHTML = icon(el.dataset.icon);
 });
 applyTheme();
-resumeGame(read("activeGame"));
+restoreVisit(day);

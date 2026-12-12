@@ -7,6 +7,41 @@ async (page) => {
     Number(cell.children[1].textContent), Number(cell.className.match(/\bc(\d)\b/)[1]),
   ]));
   const results = [];
+  for (const [mode, leaveFromHome] of [["Start", false], ["Start", true], ["Svær", true]]) {
+    const context = await page.context().browser().newContext({ timezoneId: "Europe/Copenhagen" });
+    try {
+      const tuesday = await context.newPage();
+      await tuesday.clock.setFixedTime(new Date("2026-12-15T18:00:00+01:00"));
+      await tuesday.goto(appUrl);
+      const button = (name) => tuesday.getByRole("button", { name, exact: true });
+      await button(mode).click();
+      const title = await tuesday.locator("#main h1").textContent();
+      const before = await boardOf(tuesday);
+      await button("Hint").click();
+      await button("Vis").click();
+      const after = await boardOf(tuesday);
+      assert(JSON.stringify(before) !== JSON.stringify(after), "Tuesday's test move must change the board");
+      if (leaveFromHome) {
+        await button("Sæt spillet på pause").click();
+        await button("Til forsiden").click();
+        await tuesday.reload();
+        await tuesday.locator("#main.home").waitFor({ timeout: 3000 });
+      }
+      await tuesday.close();
+
+      const wednesday = await context.newPage();
+      await wednesday.clock.setFixedTime(new Date("2026-12-16T08:00:00+01:00"));
+      await wednesday.goto(appUrl);
+      const scenario = `${mode} from ${leaveFromHome ? "home" : "board"}`;
+      assert(await wednesday.locator("#main.game").count() === 1,
+        `${scenario}: Wednesday's visit must open Tuesday's game immediately`);
+      assert(await wednesday.locator("#main h1").textContent() === title, "The original puzzle must reopen");
+      assert(JSON.stringify(await boardOf(wednesday)) === JSON.stringify(after), "Tuesday's move must survive overnight");
+      await wednesday.getByRole("button", { name: "Fortryd", exact: true }).click();
+      assert(JSON.stringify(await boardOf(wednesday)) === JSON.stringify(before), "Tuesday's move must still be undoable");
+      results.push(`Tuesday to Wednesday, ${scenario}: passed`);
+    } finally { await context.close(); }
+  }
   for (const mode of ["daily", "Svær", "Ekspert"]) {
     const context = await page.context().browser().newContext({ timezoneId: "UTC" });
     try {
@@ -123,6 +158,10 @@ async (page) => {
     await button("Start").waitFor({ timeout: 3000 });
     assert(await previousDay.isVisible(), "Sunday must still be reachable when the home screen rolls over to Monday");
     await tab.reload();
+    assert(JSON.stringify(await boardOf(tab)) === JSON.stringify(sunday.board),
+      "A new Monday visit must reopen Sunday's unfinished board from an older save");
+    await button("Menu").click();
+    await button("Dagens opgave").click();
     await button("Start").click();
     assert(await tab.getByRole("heading", { name: /mandag/ }).isVisible(), "Monday's new board must open independently");
     await button("Menu").click();
